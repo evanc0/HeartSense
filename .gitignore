@@ -1,0 +1,16 @@
+tls/
+node_modules/
+.npm-cache/
+*.log
+*.wav
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+.env*
+.venv/
+__pycache__/
+.DS_Store
+.vscode/
+.idea/
