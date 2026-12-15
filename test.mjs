@@ -85,3 +85,51 @@ const network = { vEthernet: adapter('172.16.0.1'), 'Wi-Fi': adapter('10.0.0.6')
 assert.equal(chooseAddress(null, network).address, '10.0.0.6')
 assert.equal(chooseAddress('172.16.0.1', network).name, 'vEthernet')
 assert.throws(() => chooseAddress('10.0.0.7', network))
+// Paired sounds with quieter S2, varying intervals and stray peaks.
+function pairedFixture(strength) {
+  const events = [
+    [32, 0.35],
+    [95, 1],
+    [190, 0.94],
+    [287, 1.1],
+    [381, 0.91],
+    [481, 1],
+    [580, 0.96],
+    [678, 1.05],
+    [778, 0.93],
+  ]
+  for (const [i, t] of [129, 226, 320, 417, 518, 613, 714].entries())
+    events.push([t, strength * [1, 0.58, 0.92, 0.8, 1.1, 0.62, 0.99][i]])
+  for (const t of [165, 347, 549, 735]) events.push([t, 0.22])
+  return Array.from({ length: 800 }, (_, i) => {
+    const env =
+      0.001 * (1 + 0.18 * Math.sin(i)) +
+      0.025 * events.reduce((s, [t, a]) => s + a * Math.exp(-((i - t) ** 2) / 6), 0)
+    return { env, rms: env, wave: [-env, env] }
+  })
+}
+const pairs = pairedFixture(0.46)
+for (let end = 400; end <= 800; end += 20) {
+  const result = analyse(pairs.slice(0, end), 50, 1)
+  assert.ok(result.bpm >= 59 && result.bpm <= 64, JSON.stringify({ end, result }))
+}
+for (const sensitivity of [25, 50, 70, 95]) {
+  const r = analyse(pairs, sensitivity, 1)
+  assert.ok(r.bpm >= 59 && r.bpm <= 64, JSON.stringify(r))
+  assert.ok(r.secondaries?.length >= 3)
+  assert.deepEqual(r.marks, [381, 481, 580, 678, 778])
+}
+const faint = analyse(pairedFixture(0.28), 85, 1)
+assert.ok(faint.secondaries?.length >= 3)
+const quiet = Array(150).fill({ env: 0, rms: 0, wave: [0, 0] })
+assert.equal(analyse([...pairs.slice(150), ...quiet], 100, 1).bpm, null)
+for (let seed = 1; seed <= 200; seed++) {
+  let state = seed
+  const noise = Array.from({ length: 800 }, () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    const env = 0.001 + 0.02 * (state / 2 ** 32) ** 12
+    return { env, rms: env, wave: [-env, env] }
+  })
+  const nr = analyse(noise, 100, 1)
+  assert.equal(nr.bpm, null, JSON.stringify({ seed, nr }))
+}

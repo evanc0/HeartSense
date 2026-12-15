@@ -98,7 +98,7 @@ function draw() {
       pen.moveTo(x, center - scale * f.wave[i + 1] - 0.5)
       pen.lineTo(x, center - scale * f.wave[i] + 0.5)
       if (i && f.mark && $('debug').open) {
-        pen.fillStyle = '#ff6987'
+        pen.fillStyle = f.mark === 2 ? '#ffcd70' : '#ff6987'
         pen.fillRect(x, h / 2, 2, h / 2)
       }
     })
@@ -136,7 +136,8 @@ function receive({ data: f }) {
   const { bpm, quality, stability, marks, noise, reason } = result
   Object.assign(data, { bpm, quality, stability, seconds: Math.floor(ctx.currentTime - offset) })
   frames.forEach((f) => (f.mark = false))
-  for (const i of marks) frames[i].mark = true
+  for (const i of marks) frames[i].mark = 1
+  for (const i of result.secondaries ?? []) frames[i].mark = 2
   if (bpm) {
     const beat = total - frames.length + marks.at(-1)
     if (beat - lastBeat > Math.max(28, 3900 / bpm)) {
@@ -157,6 +158,7 @@ function receive({ data: f }) {
     'Стабильность: ' + stability + '%',
     'Циклы: ' + data.beats,
     'Пиков в окне: ' + (result.peaks ?? '—'),
+    ...(result.secondaries ? ['Розовый — основной пик, жёлтый — второй звук'] : []),
     'Метки циклов (с): ' +
       marks.map((i) => ((total - frames.length + i) / 100).toFixed(2)).join(', '),
   ].join('\n')
@@ -293,7 +295,7 @@ function tune(event) {
   for (const input of document.querySelectorAll('input')) {
     input.previousElementSibling.value = input.value + ({ gain: '×', sens: '%' }[input.id] || ' Гц')
   }
-  if (live) {
+  if (live && event?.target !== $('sens')) {
     node.port.postMessage(config())
     frames = []
     data.bpm = null

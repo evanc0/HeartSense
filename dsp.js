@@ -45,6 +45,100 @@ function dominantRhythm(peaks, e, n, noise, top, corr, hz) {
   }
 }
 
+// Find a repeating short-long pattern even if quieter S2 sounds cross the
+// global peak threshold only intermittently. Timing is in ~10 ms frames.
+function pairedRhythm(peaks, e, noise, sensitivity, hz) {
+  const n = e.length
+  const s = sensitivity / 100
+  const recent = peaks.filter((p) => p >= n - 500)
+  if (recent.length < 6) return
+  const reference = sorted(recent.map((p) => e[p])).at(-3)
+  const minContrast = noise * (3.4 - 1.3 * s)
+  if (reference < minContrast * 1.5) return
+
+  // Try several separation levels because S1 and S2 can overlap in amplitude.
+  for (const fraction of [0.72, 0.58, 0.84, 0.46]) {
+    const anchors = recent.filter((p) => e[p] >= reference * fraction)
+    if (anchors.length < 4) continue
+    const gaps = anchors.slice(1).map((p, i) => p - anchors[i])
+    const lag = avg(gaps.slice(-3))
+    if (lag < 62 || lag > 150 || n - anchors.at(-1) > 1.14 * lag) continue
+    let start = gaps.length
+    while (start && Math.abs(gaps[start - 1] - lag) <= lag * (0.075 + 0.08 * s)) start--
+    const marks = anchors.slice(start)
+    if (marks.length < 4 || marks.at(-1) - marks[0] < 250) continue
+
+    const offsets = []
+    const secondaries = []
+    for (const a of marks) {
+      const limit = Math.min(46, Math.floor(lag * 0.44))
+      const minHeight = Math.max(minContrast, noise + (e[a] - noise) * (0.3 - 0.2 * s))
+      const candidates = recent.filter(
+        (p) => p - a >= 14 && p - a <= limit && e[p] >= minHeight && e[p] < e[a] * 0.94,
+      )
+      if (!candidates.length) continue
+      const b = candidates.reduce((x, y) => (e[x] > e[y] ? x : y))
+      offsets.push(b - a)
+      secondaries.push(b)
+    }
+    if (offsets.length < 3) continue
+    const offset = sorted(offsets)[Math.floor(offsets.length / 2)]
+    const matched = secondaries.filter((_, i) => Math.abs(offsets[i] - offset) <= 4 + 4 * s)
+    const expected = marks.filter((a) => a + offset + 6 < n).length
+    if (matched.length < Math.max(3, expected * 0.72)) continue
+
+    // Impulsive noise can contain apparently regular subsets by chance.
+    // Require most of the excess energy to belong to the matched sounds.
+    const sounds = [...marks, ...matched]
+    const extras = recent.filter(
+      (p) => p >= marks[0] && !sounds.includes(p) && e[p] > reference * 0.3,
+    )
+    if (extras.length > marks.length / 2) continue
+    let explained = 0,
+      energy = 0
+    for (let i = marks[0]; i < n; i++) {
+      const power = Math.max(0, e[i] - noise) ** 2
+      energy += power
+      if (sounds.some((t) => Math.abs(t - i) <= 7)) explained += power
+    }
+    if (!energy || explained / energy < 0.72 - 0.12 * s) continue
+
+    // Compare each cycle with the next one at its actual spacing. A single
+    // fixed lag loses correlation when narrow bursts move by a few frames.
+    const similarities = []
+    for (let k = 1; k < marks.length; k++) {
+      const a = marks[k - 1],
+        b = marks[k]
+      let ab = 0,
+        aa = 0,
+        bb = 0
+      for (let j = -Math.min(7, a); j < Math.min(b - a - 7, n - b); j++) {
+        const x = Math.max(0, e[a + j] - noise)
+        const y = Math.max(0, e[b + j] - noise)
+        aa += x * x
+        bb += y * y
+        ab += x * y
+      }
+      similarities.push(ab / Math.sqrt(aa * bb || 1))
+    }
+    const similarity = avg(similarities)
+    if (similarity < 0.78 - 0.18 * s) continue
+    const period = avg(gaps.slice(start))
+    const deviation = avg(gaps.slice(start).map((g) => Math.abs(g - period))) / period
+    const stability = clamp(1 - 4 * deviation)
+    const quality = Math.round(100 * similarity * stability * clamp(matched.length / expected))
+    if (quality < 45) continue
+    return {
+      marks,
+      secondaries: matched,
+      quality,
+      stability: Math.round(100 * stability),
+      bpm: Math.round((60 * hz) / period),
+      reason: 'Ритм по парам звуков',
+    }
+  }
+}
+
 // Each frame spans ~10 ms.
 export function analyse(frames, sensitivity, gain, hz = 100) {
   const n = frames.length
@@ -67,14 +161,18 @@ export function analyse(frames, sensitivity, gain, hz = 100) {
   )
     return out
   const threshold = noise + (top - noise) * (0.55 - 0.004 * sensitivity)
-  const peaks = []
+  const candidates = []
+  const floor = Math.max(noise * (3.4 - sensitivity * 0.013), top * 0.09)
   for (let i = 2; i < n - 2; i++) {
-    if (e[i] < threshold || e[i] < e[i - 1] || e[i] <= e[i + 1]) continue
-    if (i - peaks.at(-1) < 12) {
-      if (e[i] > e[peaks.at(-1)]) peaks[peaks.length - 1] = i
-    } else peaks.push(i)
+    if (e[i] < Math.min(threshold, floor) || e[i] < e[i - 1] || e[i] <= e[i + 1]) continue
+    if (i - candidates.at(-1) < 12) {
+      if (e[i] > e[candidates.at(-1)]) candidates[candidates.length - 1] = i
+    } else candidates.push(i)
   }
-  out.peaks = peaks.length
+  const peaks = candidates.filter((p) => e[p] >= threshold)
+  out.peaks = candidates.length
+  const pair = pairedRhythm(candidates, e, noise, sensitivity, hz)
+  if (pair) return { ...out, ...pair }
   out.reason = 'Ищем устойчивый ритм'
   if (peaks.length < 5 || peaks.length > n / 15 || peaks.at(-1) < n - 160) return out
   const y = e.map((v) => Math.min(v, top * 1.6)),
